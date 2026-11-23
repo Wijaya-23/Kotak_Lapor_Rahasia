@@ -1,11 +1,12 @@
 """KLR versi terminal: inisialisasi Admin, login tiga faktor, daftar Pelapor,
-kirim dan baca laporan teks, kirim file dan simpan lampiran. Memakai flashdisk dan webcam asli.
+kirim dan baca laporan teks, file, dan gambar steganografi. Memakai flashdisk dan webcam asli.
 
 Pemakaian (dari folder proyek, venv aktif):
     python tools/coba_login.py
     python tools/coba_login.py --root D:\\dongle_pelapor   (dongle di folder, untuk uji tanpa flashdisk kedua)
 
-Basis data: data/klr.db, file terenkripsi: data/files/, lampiran yang dibuka Admin: data/unduhan/
+Basis data: data/klr.db, file terenkripsi: data/files/, gambar stego: data/stego/,
+lampiran yang dibuka Admin: data/unduhan/
 (folder data/ ada di .gitignore). Hapus berkas itu untuk mulai dari nol,
 dan hapus juga dongle.key di flashdisk karena sudah tidak terdaftar.
 """
@@ -19,13 +20,14 @@ from getpass import getpass
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
-from klr import auth, camera, face, filecrypto, keys, textcrypto  # noqa: E402
+from klr import auth, camera, face, filecrypto, keys, stego, textcrypto  # noqa: E402
 from klr import dongle as dg  # noqa: E402
 from klr.db import Database, new_id  # noqa: E402
 from klr.errors import KlrError  # noqa: E402
 
 FILES_DIR = os.path.join("data", "files")
 DOWNLOAD_DIR = os.path.join("data", "unduhan")
+STEGO_DIR = os.path.join("data", "stego")
 
 
 def local_time(iso: str) -> str:
@@ -134,6 +136,33 @@ def send_file_report(db: Database, session: auth.Session) -> None:
     print(f"  SHA-256 .enc     : {ef.enc_sha256}")
 
 
+def send_image_report(db: Database, session: auth.Session) -> None:
+    cover = input("Path gambar penutup PNG/BMP: ").strip().strip('"')
+    print("Tulis pesan rahasia yang disembunyikan di gambar. Akhiri dengan baris kosong.")
+    lines = []
+    while (line := input()) != "":
+        lines.append(line)
+    message = "\n".join(lines)
+    if not message:
+        print("Pesan kosong, dibatalkan.")
+        return
+    admin_pub = keys.load_encryption_public_key(db.get_admin().enc_pubkey)
+    report_id, image_id = new_id(), new_id()
+    out = os.path.join(STEGO_DIR, image_id + ".png")
+    res = stego.embed(cover, out, message, admin_pub, context=image_id)
+    try:
+        db.add_report(session.dek, report_id=report_id, reporter_id=session.user.id, kind="gambar", body_pkg=None)
+        db.add_stego_image(image_id=image_id, report_id=report_id, png_path=out)
+    except BaseException:
+        os.remove(out)
+        raise
+    c = stego.compare(cover, out)
+    print(f"Terkirim. id laporan: {report_id}")
+    print(f"  gambar stego : {out}")
+    print(f"  beda maksimum per kanal {c['max_diff']}, PSNR {c['psnr_db']:.1f} dB, metadata dibuang")
+    print(f"  SHA-256      : {res.sha256}")
+
+
 def my_reports(db: Database, session: auth.Session) -> None:
     reports = db.list_reports(session.dek, session.user.id)
     print(f"{len(reports)} laporan. Isi hanya bisa dibaca Admin; kamu hanya melihat status.")
@@ -154,6 +183,26 @@ def read_reports(db: Database, session: auth.Session) -> None:
             print(f"    {line}")
         for a in db.list_attachments(session.dek, r.id):
             print(f"    lampiran: {a.filename}  ({a.size:,} byte terenkripsi)")
+        for g in db.list_stego_images(r.id):
+            print(f"    gambar stego: {g.png_path}  (pesan bisa diekstrak lewat menu 8)")
+
+
+def extract_image(db: Database, session: auth.Session) -> None:
+    items = [(r, g) for r in db.list_reports(session.dek) for g in db.list_stego_images(r.id)]
+    if not items:
+        print("Belum ada gambar stego.")
+        return
+    for i, (r, g) in enumerate(items, 1):
+        print(f"  {i}) {g.png_path}  dari {db.get_user(r.reporter_id).username}, {local_time(r.created_at)}")
+    pick = input("Nomor gambar: ").strip()
+    if not pick.isdigit() or not 1 <= int(pick) <= len(items):
+        print("Nomor tidak valid.")
+        return
+    _, g = items[int(pick) - 1]
+    message = stego.extract(g.png_path, session.admin_private_key, context=g.id)
+    print("Pesan tersembunyi:")
+    for line in message.splitlines():
+        print(f"    {line}")
 
 
 def save_attachment(db: Database, session: auth.Session) -> None:
@@ -194,11 +243,11 @@ def main(argv=None) -> None:
             if session is None:
                 menu = {"1": "Login", "0": "Keluar"}
             elif session.is_admin:
-                menu = {"2": "Daftarkan Pelapor", "4": "Baca semua laporan", "7": "Simpan lampiran", "9": "Logout",
-                        "0": "Keluar"}
+                menu = {"2": "Daftarkan Pelapor", "4": "Baca semua laporan", "7": "Simpan lampiran",
+                        "8": "Ekstrak pesan gambar", "9": "Logout", "0": "Keluar"}
             else:
-                menu = {"3": "Kirim laporan teks", "5": "Status laporan saya", "6": "Kirim laporan file", "9": "Logout",
-                        "0": "Keluar"}
+                menu = {"3": "Kirim laporan teks", "5": "Status laporan saya", "6": "Kirim laporan file",
+                        "8": "Kirim laporan gambar", "9": "Logout", "0": "Keluar"}
             who = f"[{session.user.username}]" if session else "[belum login]"
             print(who, "  ".join(f"{k}) {v}" for k, v in menu.items()))
             choice = input("> ").strip()
@@ -221,6 +270,10 @@ def main(argv=None) -> None:
                     send_file_report(db, session)
                 elif choice == "7":
                     save_attachment(db, session)
+                elif choice == "8" and session.is_admin:
+                    extract_image(db, session)
+                elif choice == "8":
+                    send_image_report(db, session)
                 elif choice == "9":
                     session.logout()
                     session = None
