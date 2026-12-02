@@ -321,7 +321,7 @@ def test_logout_menghapus_kunci(admin_ready):
     s = _login(db, roots["fd_admin"], PW_ADMIN, WAJAH_ADMIN, clock)
     s.logout()
     assert not s.active
-    assert s.admin_private_key is None
+    assert s.admin_private_key is None and s.signing_key is None
     assert set(s._kek) == {0} and set(s._dek) == {0}
     with pytest.raises(AuthError):
         _ = s.dek
@@ -334,3 +334,4 @@ def test_kunci_tidak_tampil_saat_sesi_dicetak(admin_ready):
     s = _login(db, roots["fd_admin"], PW_ADMIN, WAJAH_ADMIN, clock)
     teks = repr(s)
     assert "_dek" not in teks and "_kek" not in teks and "admin_private_key" not in teks
+    assert "signing_key" not in teks

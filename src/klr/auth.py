@@ -64,6 +64,7 @@ class Session:
     _kek: bytearray = field(repr=False)
     _dek: bytearray = field(repr=False)
     admin_private_key: rsa.RSAPrivateKey | None = field(default=None, repr=False)
+    signing_key: rsa.RSAPrivateKey | None = field(default=None, repr=False)  # dari dongle, untuk menandatangani blok
     active: bool = True
 
     @property
@@ -89,6 +90,7 @@ class Session:
             for i in range(len(buf)):
                 buf[i] = 0
         self.admin_private_key = None
+        self.signing_key = None
         self.active = False
 
 
@@ -277,4 +279,5 @@ def login(
     admin_key = None
     if user.role == ROLE_ADMIN:
         admin_key = keys.unwrap_private_key(user.enc_privkey_wrapped, bytes(kek), user.id)
-    return Session(user=db.get_user(user.id), _kek=kek, _dek=bytearray(dek), admin_private_key=admin_key)
+    return Session(user=db.get_user(user.id), _kek=kek, _dek=bytearray(dek), admin_private_key=admin_key,
+                   signing_key=dongle.signing_key)
